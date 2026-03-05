@@ -52,6 +52,122 @@ The regex for these types is `^image\/(jpeg|png|gif|webp|avif|bmp|tiff|svg\+xml)
 
 Make sure you configure the upload permission on the permissions page as well.
 
+### Storage Configuration
+
+FoF Upload supports configuration via both the admin panel (database settings) and environment variables. **Environment variables take precedence** over database settings when configured.
+
+#### Environment Variable Configuration
+
+You can configure storage adapters using environment variables, which is particularly useful for:
+- Docker/containerized deployments
+- CI/CD pipelines
+- Multi-environment setups (dev/staging/production)
+- Keeping credentials out of the database
+
+##### AWS S3 / S3-Compatible Storage
+
+To configure S3 via environment variables, set **all four required variables**:
+
+```bash
+# Required (all 4 must be set)
+FOF_UPLOAD_AWS_S3_KEY=your-access-key
+FOF_UPLOAD_AWS_S3_SECRET=your-secret-key
+FOF_UPLOAD_AWS_S3_BUCKET=your-bucket-name
+FOF_UPLOAD_AWS_S3_REGION=us-east-1
+
+# Optional
+FOF_UPLOAD_AWS_S3_ACL=public-read                    # Object ACL (public-read, private, etc.)
+FOF_UPLOAD_AWS_S3_ENDPOINT=https://s3.example.com    # For S3-compatible services (MinIO, Wasabi, etc.)
+FOF_UPLOAD_AWS_S3_PATH_STYLE_ENDPOINT=true           # Required for MinIO and some S3-compatible services
+FOF_UPLOAD_AWS_S3_CUSTOM_URL=https://cdn.example.com # Custom domain for your bucket
+FOF_UPLOAD_CDN_URL=https://cdn.example.com           # CDN URL for serving files
+```
+
+**IAM Role Authentication (EC2/ECS/EKS)**:
+
+For environments with IAM roles (EC2 instances, ECS tasks, EKS pods), you can omit credentials:
+
+```bash
+# Required for IAM mode
+FOF_UPLOAD_AWS_S3_BUCKET=your-bucket-name
+FOF_UPLOAD_AWS_S3_REGION=us-east-1
+FOF_UPLOAD_AWS_S3_USE_IAM=true  # Enable IAM role authentication
+
+# Optional (same as above)
+FOF_UPLOAD_AWS_S3_ACL=public-read
+FOF_UPLOAD_CDN_URL=https://cdn.example.com
+```
+
+When `FOF_UPLOAD_AWS_S3_USE_IAM=true`, credentials are not required and the AWS SDK will automatically use the instance/pod IAM role.
+
+**Important Notes:**
+- Traditional mode: All 4 variables (`KEY`, `SECRET`, `BUCKET`, `REGION`) must be set
+- IAM mode: Only `BUCKET`, `REGION`, and `USE_IAM=true` are required
+- If any required variable is missing, the extension falls back to database settings
+- Environment variables always override database settings when fully configured
+
+##### S3-Compatible Services
+
+**LocalStack** (local development):
+```bash
+FOF_UPLOAD_AWS_S3_KEY=test
+FOF_UPLOAD_AWS_S3_SECRET=test
+FOF_UPLOAD_AWS_S3_BUCKET=uploads
+FOF_UPLOAD_AWS_S3_REGION=us-east-1
+FOF_UPLOAD_AWS_S3_ENDPOINT=http://localhost:4566
+FOF_UPLOAD_AWS_S3_PATH_STYLE_ENDPOINT=true  # Required for LocalStack!
+```
+
+**MinIO** (self-hosted):
+```bash
+FOF_UPLOAD_AWS_S3_KEY=minioadmin
+FOF_UPLOAD_AWS_S3_SECRET=minioadmin
+FOF_UPLOAD_AWS_S3_BUCKET=uploads
+FOF_UPLOAD_AWS_S3_REGION=us-east-1
+FOF_UPLOAD_AWS_S3_ENDPOINT=https://minio.example.com
+FOF_UPLOAD_AWS_S3_PATH_STYLE_ENDPOINT=true  # Required for MinIO!
+```
+
+**DigitalOcean Spaces**:
+```bash
+FOF_UPLOAD_AWS_S3_KEY=your-spaces-key
+FOF_UPLOAD_AWS_S3_SECRET=your-spaces-secret
+FOF_UPLOAD_AWS_S3_BUCKET=your-space-name
+FOF_UPLOAD_AWS_S3_REGION=nyc3
+FOF_UPLOAD_AWS_S3_ENDPOINT=https://nyc3.digitaloceanspaces.com
+```
+
+**Wasabi**:
+```bash
+FOF_UPLOAD_AWS_S3_KEY=your-wasabi-key
+FOF_UPLOAD_AWS_S3_SECRET=your-wasabi-secret
+FOF_UPLOAD_AWS_S3_BUCKET=your-bucket
+FOF_UPLOAD_AWS_S3_REGION=us-east-1
+FOF_UPLOAD_AWS_S3_ENDPOINT=https://s3.wasabisys.com
+```
+
+**Backblaze B2**:
+```bash
+FOF_UPLOAD_AWS_S3_KEY=your-key-id
+FOF_UPLOAD_AWS_S3_SECRET=your-application-key
+FOF_UPLOAD_AWS_S3_BUCKET=your-bucket
+FOF_UPLOAD_AWS_S3_REGION=us-west-004
+FOF_UPLOAD_AWS_S3_ENDPOINT=https://s3.us-west-004.backblazeb2.com
+```
+
+##### Local Storage with CDN
+
+For local storage with a CDN in front:
+```bash
+FOF_UPLOAD_CDN_URL=https://cdn.example.com
+```
+
+#### Configuration Priority
+
+1. **Environment Variables** (highest priority - when all required vars are set)
+2. **Database Settings** (admin panel configuration)
+3. **Defaults** (null values if neither is configured)
+
 ### Mimetype regular expression
 
 Regular expressions allow you a lot of freedom, but they are also very difficult to understand. Here are some pointers, but feel free to ask for help on the official Flarum forums, or check out [regex101.com](https://regex101.com/) where you can interactively build and test your regex pattern.
@@ -99,39 +215,77 @@ Adapter names currently available:
 
 ### MapFilesCommand
 
-Using `php flarum fof:upload` you have a powerful tool in your hands to map uploads to posts and
-clean up unused files. To do so there are two steps to take into consideration:
+The `php flarum fof:upload` command helps you keep file storage clean by mapping uploaded files to
+the posts they appear in, and removing files that were never used in any post (e.g. uploaded by a
+user who never submitted their draft, or by spammers abusing the upload endpoint).
 
-- Mapping (`--map`) allows you to look through posts to identify whether which uploaded files have been used inside any posts, and store this information
-- Clean up (`--cleanup`, `--cleanup-before=yyyy-mm-dd`) grants you to ability to remove files that have been uploaded before the given time and haven't been mapped to any (existing) posts.
+#### How matching works
 
-The intent of this command stems from the original concept of understand what uploads are used where and to allow removal
-of unused, stale files. You can run this command manually or as a cronjob.
+When a post is saved or edited, files are automatically linked to it based on what appears in the
+post content. The command's `--map` flag lets you rebuild these associations in bulk — useful after
+an import, a migration, or if associations were lost.
 
-Example 1; only mapping files:
+Matching looks for the file's **URL or UUID** in post content, so all built-in templates are
+covered:
+
+| Template | What appears in post content |
+|---|---|
+| Default File Download | `[upl-file uuid=… size=…]name[/upl-file]` — UUID only |
+| Image Preview | `[upl-image-preview uuid=… url=…]` — both |
+| Image | `[upl-image uuid=… url=…]` — both |
+| Text Preview | `[upl-text-preview uuid=… url=…]` — both |
+| Just URL | raw URL |
+| Markdown Image | `![alt](url)` |
+| BBCode Image | `[URL=…][IMG]…[/IMG][/URL]` |
+
+> **Note:** Shared files (uploaded via the shared file manager) are intentionally not associated
+> with individual posts and are **never** removed by cleanup.
+
+#### Options
+
+| Option | Description |
+|---|---|
+| `--map` | Scan all posts and link files to the posts where they appear. Safe to run at any time. |
+| `--cleanup` | Delete files that have no post associations and were uploaded before the cutoff date. Always run `--map` first. |
+| `--cleanup-before=DATE` | Set the cutoff date for cleanup. Any date string accepted by PHP's `strtotime` works: `"yesterday"`, `"1 week ago"`, `"2024-01-01"`, `"now"`. Defaults to 24 hours ago. |
+| `--force` | Skip per-file confirmation prompts. **Use with caution.** |
+
+#### Examples
+
+Map files only (no deletions):
 
 ```bash
 php flarum fof:upload --map
 ```
 
-Example 2; map and clean up
+Map and clean up files uploaded more than a month ago that have no post association — with
+per-file confirmation:
 
 ```bash
-php flarum fof:upload --map --cleanup --cleanup-before="a month ago"
+php flarum fof:upload --map --cleanup --cleanup-before="1 month ago"
 ```
 
-Once you're happy with how the command operates, you can append the flag `--force`, which removes the need to confirm
-the action:
+Same, but skip confirmation prompts (suitable for a cronjob):
 
 ```bash
-php flarum fof:upload --map --cleanup --cleanup-before="last year" --force
+php flarum fof:upload --map --cleanup --cleanup-before="1 month ago" --force
 ```
 
-The following (to resume) will happen when this command is put into a recurring cronjob:
+#### Recommended workflow
 
-- based on the interval of the cronjob (daily, weekly or however)
-- the command will go over all uploads to discover in which posts they have been used
-- delete those files that have been uploaded "last year" that have not been found in posts
+> **Always run `--map` before `--cleanup`.** Without mapping first, files that are genuinely in
+> use may appear orphaned and be deleted.
+
+1. Run `--map` first to rebuild file-to-post associations.
+2. Review what would be deleted by running `--cleanup` without `--force` (you will be prompted per file).
+3. Once satisfied, add `--force` for unattended runs.
+
+For ongoing maintenance, a daily cronjob is a sensible setup:
+
+```bash
+# Remove files older than 24 hours (the default) that are not in any post
+php flarum fof:upload --map --cleanup --force
+```
 
 ## Testing and Security Measures
 
